@@ -98,10 +98,10 @@ impl App {
         let prefs_path = dirs.config_dir().join("preferences.json");
         let prefs = Preferences::load(&prefs_path);
         let ctx = ctx.clone();
-        ctx.set_visuals(if prefs.dark {
-            egui::Visuals::dark()
+        ctx.set_theme(if prefs.dark {
+            egui::Theme::Dark
         } else {
-            egui::Visuals::light()
+            egui::Theme::Light
         });
         let (tx, rx) = mpsc::channel();
         let jobs = Jobs {
@@ -500,10 +500,10 @@ impl App {
                 };
                 if ui.button(theme).clicked() {
                     self.prefs.dark = !self.prefs.dark;
-                    ui.ctx().set_visuals(if self.prefs.dark {
-                        egui::Visuals::dark()
+                    ui.ctx().set_theme(if self.prefs.dark {
+                        egui::Theme::Dark
                     } else {
-                        egui::Visuals::light()
+                        egui::Theme::Light
                     });
                 }
                 if self.account_busy {
