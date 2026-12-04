@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::Result;
-use eframe::egui::{self, RichText};
+use egui::{self, RichText};
 use tokio::{
     runtime::Handle,
     sync::{Semaphore, watch},
@@ -16,7 +16,7 @@ use tokio::{
 };
 
 use crate::{
-    catalog::{self, Request, Results, Rows, Section},
+    catalog::{self, Request, Results, Rows, Section, TrackList},
     mpv::{EventKind, Mpv, Snapshot},
     presence,
     settings::{self, Config, Preferences},
@@ -76,7 +76,7 @@ pub struct App {
     catalog_id: u64,
     catalog_job: Option<JoinHandle<()>>,
     catalog_error: Option<String>,
-    queue: Arc<Vec<Track>>,
+    queue: Arc<TrackList>,
     index: Option<usize>,
     playback_id: u64,
     stream_job: Option<JoinHandle<()>>,
@@ -89,7 +89,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, runtime: Handle) -> Result<Self> {
+    pub fn new(ctx: &egui::Context, runtime: Handle) -> Result<Self> {
         let (config, config_error) = match Config::load() {
             Ok(config) => (config, None),
             Err(error) => (Config::default(), Some(error.to_string())),
@@ -97,7 +97,7 @@ impl App {
         let dirs = settings::directories()?;
         let prefs_path = dirs.config_dir().join("preferences.json");
         let prefs = Preferences::load(&prefs_path);
-        let ctx = cc.egui_ctx.clone();
+        let ctx = ctx.clone();
         ctx.set_visuals(if prefs.dark {
             egui::Visuals::dark()
         } else {
@@ -253,19 +253,19 @@ impl App {
     }
 
     fn load_track(&mut self, index: usize) {
-        let Some(track) = self.queue.get(index).cloned() else {
+        let queue = self.queue.clone();
+        let Some(track) = queue.get(index) else {
             return;
         };
         self.cancel_playback();
         self.index = Some(index);
         self.playing = true;
         let (client, id) = (self.client.clone(), self.playback_id);
-        let stream_track = track.clone();
-        self.stream_job = Some(
-            self.jobs
-                .launch(async move { Reply::Stream(id, client.stream(&stream_track).await) }),
-        );
         self.load_cover(track.cover_url());
+        self.stream_job = Some(self.jobs.launch(async move {
+            let track = queue.get(index).expect("selected track in immutable queue");
+            Reply::Stream(id, client.stream(track).await)
+        }));
     }
 
     fn cancel_playback(&mut self) {
@@ -765,10 +765,8 @@ impl App {
             }
         }
     }
-}
 
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    pub fn render(&mut self, ctx: &egui::Context) {
         self.process_replies();
         let snapshot = self.mpv.snapshot();
         let prefs = self.prefs;
@@ -791,6 +789,13 @@ impl eframe::App for App {
                 ctx.request_repaint_after(remaining);
             }
         }
+    }
+}
+
+#[cfg(not(windows))]
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.render(ctx);
     }
 }
 
@@ -845,20 +850,16 @@ fn time_label(seconds: f64) -> String {
 fn track_rows(
     ui: &mut egui::Ui,
     id: &str,
-    tracks: &[Track],
+    tracks: &TrackList,
     playing: Option<usize>,
 ) -> Option<usize> {
     rows(ui, id, tracks.len(), |index| {
-        let track = &tracks[index];
-        let title = if playing == Some(index) {
-            format!("▶ {}", track.title)
-        } else {
-            track.title.clone()
-        };
+        let track = tracks.get(index).expect("visible row in track list");
+        let marker = if playing == Some(index) { "▶ " } else { "" };
         format!(
-            "{}  ·  {}  ·  {}",
+            "{}  ·  {marker}{}  ·  {}",
             time_label(track.duration as f64 / 1000.0),
-            title,
+            track.title,
             track.creator()
         )
     })

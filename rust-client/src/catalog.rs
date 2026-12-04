@@ -39,9 +39,46 @@ pub enum Request {
 }
 
 pub enum Rows {
-    Tracks(Arc<Vec<Track>>),
+    Tracks(Arc<TrackList>),
     Playlists(Vec<Playlist>),
     Mixes(Vec<(String, Mix)>),
+}
+
+// A playing queue keeps its original pages when more search results arrive.
+#[derive(Clone, Default)]
+pub struct TrackList {
+    pages: Vec<(usize, Arc<[Track]>)>,
+}
+
+impl From<Vec<Track>> for TrackList {
+    fn from(tracks: Vec<Track>) -> Self {
+        let mut list = Self::default();
+        if !tracks.is_empty() {
+            list.pages.push((tracks.len(), tracks.into()));
+        }
+        list
+    }
+}
+
+impl TrackList {
+    pub fn len(&self) -> usize {
+        self.pages.last().map_or(0, |(end, _)| *end)
+    }
+
+    pub fn get(&self, index: usize) -> Option<&Track> {
+        let page = self.pages.partition_point(|(end, _)| *end <= index);
+        let (end, tracks) = self.pages.get(page)?;
+        tracks.get(index - (end - tracks.len()))
+    }
+
+    fn append(&mut self, more: Self) {
+        let offset = self.len();
+        self.pages.extend(
+            more.pages
+                .into_iter()
+                .map(|(end, tracks)| (offset + end, tracks)),
+        );
+    }
 }
 
 pub struct Results {
@@ -53,7 +90,7 @@ impl Results {
     pub fn append(&mut self, more: Self) {
         match (&mut self.rows, more.rows) {
             (Rows::Tracks(tracks), Rows::Tracks(additional)) => {
-                Arc::make_mut(tracks).extend(Arc::unwrap_or_clone(additional));
+                Arc::make_mut(tracks).append(Arc::unwrap_or_clone(additional));
             }
             (Rows::Playlists(playlists), Rows::Playlists(additional)) => {
                 playlists.extend(additional)
@@ -65,14 +102,14 @@ impl Results {
 
     fn tracks(page: Page<Track>) -> Self {
         Self {
-            rows: Rows::Tracks(Arc::new(page.collection)),
+            rows: Rows::Tracks(Arc::new(page.collection.into())),
             next: page.next_href,
         }
     }
 
     fn track_list(collection: Vec<Track>) -> Self {
         Self {
-            rows: Rows::Tracks(Arc::new(collection)),
+            rows: Rows::Tracks(Arc::new(collection.into())),
             next: None,
         }
     }
@@ -112,4 +149,32 @@ pub async fn fetch(client: Client, request: Request, next: Option<&str>) -> Resu
         }
         Request::Mix(mix) => Results::track_list(client.mix_tracks(&mix).await?),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pagination_shares_tracks_with_the_playing_queue() {
+        let page = |titles: &[&str]| {
+            TrackList::from(
+                titles
+                    .iter()
+                    .map(|title| {
+                        serde_json::from_value(serde_json::json!({"title": title})).unwrap()
+                    })
+                    .collect::<Vec<Track>>(),
+            )
+        };
+        let mut results = Arc::new(page(&["one", "two"]));
+        let queue = results.clone();
+        Arc::make_mut(&mut results).append(page(&[]));
+        Arc::make_mut(&mut results).append(page(&["three"]));
+        assert_eq!(queue.len(), 2);
+        assert!(std::ptr::eq(queue.get(1).unwrap(), results.get(1).unwrap()));
+        assert_eq!(results.get(2).unwrap().title, "three");
+        assert!(queue.get(2).is_none());
+        assert!(results.get(3).is_none());
+    }
 }

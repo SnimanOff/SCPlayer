@@ -86,15 +86,28 @@ func signInWindow(ctx context.Context, stale string) (string, error) {
 }
 
 const exitCancelled = 3
+const exitNoWebview = 4
 
 const staleVariable = "SC_PLAYER_STALE_TOKEN"
 
+type windowSession struct {
+	nonce, stale, token string
+}
+
+func (s *windowSession) accept(nonce, token string) bool {
+	if nonce != s.nonce || s.token != "" || token == s.stale || !soundcloud.ValidToken(token) {
+		return false
+	}
+	s.token = token
+	return true
+}
+
 const captureScript = `(function () {
-	if (location.hostname !== "soundcloud.com") return;
+	if (window.top !== window || location.origin !== "https://soundcloud.com") return;
 	var last = "";
 	setInterval(function () {
 		var m = document.cookie.match(/(?:^|;\s*)oauth_token=([^;]+)/);
-		if (m && m[1] !== last) { last = m[1]; window.scPlayerToken(decodeURIComponent(m[1])); }
+		if (m && m[1] !== last) { last = m[1]; window.scPlayerToken(%q, decodeURIComponent(m[1])); }
 	}, 500);
 })();`
 

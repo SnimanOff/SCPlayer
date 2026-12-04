@@ -6,11 +6,21 @@ on:
       - 'rust-client/**'
       - '.github/workflows/rust-client.yml'
       - 'internal/icon/sc-player.png'
+      - 'cmd/sc-player-login/**'
+      - 'internal/weblogin/**'
+      - 'scripts/copy-webview2-loader.ps1'
+      - 'go.mod'
+      - 'go.sum'
   pull_request:
     paths:
       - 'rust-client/**'
       - '.github/workflows/rust-client.yml'
       - 'internal/icon/sc-player.png'
+      - 'cmd/sc-player-login/**'
+      - 'internal/weblogin/**'
+      - 'scripts/copy-webview2-loader.ps1'
+      - 'go.mod'
+      - 'go.sum'
   workflow_dispatch:
 
 permissions:
@@ -27,22 +37,44 @@ jobs:
         working-directory: rust-client
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - name: Install Linux runtime dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libxkbcommon-dev libwayland-dev mpv
+          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libxkbcommon-dev libwayland-dev libwebkit2gtk-4.1-dev mpv
+          mkdir -p "$RUNNER_TEMP/pkgconfig"
+          printf 'Name: webkit2gtk-4.0\nDescription: alias of webkit2gtk-4.1\nVersion: 2.0\nRequires: webkit2gtk-4.1\n' > "$RUNNER_TEMP/pkgconfig/webkit2gtk-4.0.pc"
+          echo "PKG_CONFIG_PATH=$RUNNER_TEMP/pkgconfig" >> "$GITHUB_ENV"
           echo 'SC_PLAYER_MPV_TEST_BINARY=/usr/bin/mpv' >> "$GITHUB_ENV"
       - run: cargo +stable fmt --check
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --locked
       - run: cargo +stable build --locked --release
+      - name: Build Linux login helper
+        if: runner.os == 'Linux'
+        run: go build -trimpath -ldflags "-s -w" -o target/release/sc-player-login ../cmd/sc-player-login
+      - name: Build Windows login helper
+        if: runner.os == 'Windows'
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          go build -trimpath -ldflags "-s -w -H=windowsgui -extldflags=-static" -o target/release/sc-player-login.exe ../cmd/sc-player-login
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ../scripts/copy-webview2-loader.ps1 -Destination target/release
       - uses: actions/upload-artifact@v4
         with:
           name: sc-player-rust-${{ runner.os }}
           path: |
             rust-client/target/release/sc-player-rust
             rust-client/target/release/sc-player-rust.exe
+            rust-client/target/release/sc-player-login
+            rust-client/target/release/sc-player-login.exe
+            rust-client/target/release/WebView2Loader.dll
+            rust-client/target/release/WebView2-LICENSE.txt
+            rust-client/target/release/WebView2-NOTICE.txt
           if-no-files-found: error

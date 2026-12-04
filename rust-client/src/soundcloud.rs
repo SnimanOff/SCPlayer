@@ -20,7 +20,7 @@ use tokio::sync::{Mutex, OnceCell};
 use url::Url;
 
 pub use models::{Mix, Page, Playlist, Selection, Track, User};
-use models::{MixShelf, TrackItem};
+use models::{MixShelf, PlaylistContents, TrackItem};
 
 const API: &str = "https://api-v2.soundcloud.com/";
 const HOME: &str = "https://soundcloud.com/";
@@ -176,7 +176,7 @@ impl Client {
         endpoint
             .query_pairs_mut()
             .append_pair("representation", "full");
-        let playlist: Playlist = self.get(endpoint, false).await?;
+        let playlist: PlaylistContents = self.get(endpoint, false).await?;
         self.fill(playlist.tracks).await
     }
 
@@ -244,7 +244,7 @@ impl Client {
             return self.fill(mix.tracks.clone()).await;
         }
         if mix.key.starts_with("soundcloud:system-playlists:") {
-            let playlist: Playlist = self
+            let playlist: PlaylistContents = self
                 .get(self.path(&["system-playlists", &mix.key]), false)
                 .await?;
             return self.fill(playlist.tracks).await;

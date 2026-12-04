@@ -142,8 +142,12 @@ pub struct Playlist {
     #[serde(deserialize_with = "null_default")]
     pub title: String,
     pub track_count: usize,
-    #[serde(deserialize_with = "null_default")]
-    pub(super) tracks: Vec<Track>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct PlaylistContents {
+    #[serde(default, deserialize_with = "null_default")]
+    pub tracks: Vec<Track>,
 }
 
 impl Playlist {

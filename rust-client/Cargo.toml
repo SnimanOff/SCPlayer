@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 anyhow = "1"
 directories = "6"
-eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+egui = { version = "0.33", features = ["default_fonts"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "http2"] }
@@ -22,7 +22,15 @@ url = "2"
 keyring = { version = "3.6", features = ["async-secret-service", "async-io", "crypto-rust"] }
 libc = "0.2"
 
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.33", default-features = false, features = ["glow", "wayland", "x11"] }
+
 [target.'cfg(windows)'.dependencies]
+bytemuck = "1"
+egui-winit = { version = "0.33", default-features = false, features = ["clipboard", "links"] }
+egui_software_backend = { version = "=0.0.2", default-features = false, features = ["std"] }
+softbuffer = { version = "0.4", default-features = false }
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 keyring = { version = "3.6", features = ["windows-native"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 

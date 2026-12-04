@@ -2,39 +2,53 @@
 
 package weblogin
 
+/*
+#include <stdint.h>
+#include <stdlib.h>
+int scLoginWindow(const char *script, const char *url, uintptr_t session);
+*/
+import "C"
+
 import (
+	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"os"
+	"runtime/cgo"
+	"unsafe"
 
-	webview "github.com/webview/webview_go"
-
-	"sc_player/api/soundcloud"
+	// Links libwebview and locks the GUI's main OS thread.
+	_ "github.com/webview/webview_go"
 )
 
 func Run() int {
-	w := webview.New(false)
-	if w == nil {
+	session := windowSession{nonce: rand.Text(), stale: os.Getenv(staleVariable)}
+	handle := cgo.NewHandle(&session)
+	defer handle.Delete()
+	script := C.CString(fmt.Sprintf(captureScript, session.nonce))
+	defer C.free(unsafe.Pointer(script))
+	url := C.CString(signInURL)
+	defer C.free(unsafe.Pointer(url))
+	if C.scLoginWindow(script, url, C.uintptr_t(handle)) == 0 {
+		return exitNoWebview
+	}
+	if session.token == "" {
+		return exitCancelled
+	}
+	if _, err := fmt.Fprintln(os.Stdout, session.token); err != nil {
 		return 1
 	}
-	defer w.Destroy()
-	w.SetTitle("Вход в SoundCloud — SC Player")
-	w.SetSize(480, 720, webview.HintNone)
-	captured := false
-	stale := os.Getenv(staleVariable)
-	_ = w.Bind("scPlayerToken", func(token string) {
-		if captured || !soundcloud.ValidToken(token) || token == stale {
-			return
-		}
-		captured = true
-		fmt.Fprintln(os.Stdout, token)
-		w.Terminate()
-	})
-	w.Init(captureScript)
+	return 0
+}
 
-	w.Navigate(signInURL)
-	w.Run()
-	if !captured {
-		return exitCancelled
+//export scReceiveSession
+func scReceiveSession(handle C.uintptr_t, message *C.char) C.int {
+	var args []string
+	if err := json.Unmarshal([]byte(C.GoString(message)), &args); err != nil || len(args) != 2 {
+		return 0
+	}
+	if cgo.Handle(handle).Value().(*windowSession).accept(args[0], args[1]) {
+		return 1
 	}
 	return 0
 }
