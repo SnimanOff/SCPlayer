@@ -52,7 +52,7 @@ pub struct Client {
 }
 
 struct Transport {
-    http: reqwest::Client,
+    http: OnceCell<reqwest::Client>,
     api: Url,
     home: Url,
     cache: PathBuf,
@@ -78,14 +78,6 @@ impl std::error::Error for AccountExpired {}
 
 impl Client {
     pub fn new(cache_dir: PathBuf, token: Option<String>) -> Result<Self> {
-        let http = reqwest::Client::builder()
-            .user_agent(USER_AGENT)
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(15))
-            .pool_max_idle_per_host(4)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| anyhow!("Не удалось запустить HTTP-клиент SoundCloud"))?;
         let cache = cache_dir.join("client_id");
         let id = std::fs::read_to_string(&cache)
             .ok()
@@ -93,7 +85,7 @@ impl Client {
             .map(|value| Arc::from(value.trim()));
         let client = Self {
             shared: Arc::new(Transport {
-                http,
+                http: OnceCell::new(),
                 api: Url::parse(API).expect("valid SoundCloud API URL"),
                 home: Url::parse(HOME).expect("valid SoundCloud website URL"),
                 cache,
@@ -313,7 +305,7 @@ impl Client {
     pub async fn artwork(&self, url: &str) -> Result<Vec<u8>> {
         let mut url = media_url(url)?;
         if let Some(path) = url.path().strip_suffix("-large.jpg") {
-            url.set_path(&format!("{path}-t500x500.jpg"));
+            url.set_path(&format!("{path}-t200x200.jpg"));
         }
         self.shared.fetch(url, ARTWORK_LIMIT).await
     }
@@ -422,7 +414,8 @@ impl Client {
             };
             let mut req = self
                 .shared
-                .http
+                .http()
+                .await?
                 .get(endpoint.clone())
                 .header(ACCEPT, "application/json");
             if let Some(account) = account {
@@ -472,6 +465,22 @@ impl Client {
 }
 
 impl Transport {
+    async fn http(&self) -> Result<&reqwest::Client> {
+        self.http
+            .get_or_try_init(|| async {
+                reqwest::Client::builder()
+                    .user_agent(USER_AGENT)
+                    .connect_timeout(Duration::from_secs(5))
+                    .timeout(Duration::from_secs(15))
+                    .pool_idle_timeout(Duration::from_secs(30))
+                    .pool_max_idle_per_host(2)
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .map_err(|_| anyhow!("Не удалось запустить HTTP-клиент SoundCloud"))
+            })
+            .await
+    }
+
     async fn client_id(&self) -> Result<Arc<str>> {
         let mut cached = self.id.lock().await;
         if let Some(id) = cached.as_ref() {
@@ -523,7 +532,8 @@ impl Transport {
 
     async fn fetch(&self, url: Url, limit: usize) -> Result<Vec<u8>> {
         let response = self
-            .http
+            .http()
+            .await?
             .get(url)
             .send()
             .await

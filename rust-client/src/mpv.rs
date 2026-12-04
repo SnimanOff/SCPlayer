@@ -16,6 +16,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 const STARTUP_LIMIT: Duration = Duration::from_secs(6);
 const LOAD_LIMIT: Duration = Duration::from_secs(25);
+const IDLE_LIMIT: Duration = Duration::from_secs(8);
 const WRITE_LIMIT: Duration = Duration::from_secs(2);
 const POSITION_INTERVAL: Duration = Duration::from_millis(150);
 const MAX_FRAME: u64 = 64 * 1024;
@@ -258,8 +259,9 @@ impl Session {
                 "--load-scripts=no",
                 "--ytdl=no",
                 "--cache=yes",
-                "--demuxer-max-bytes=16MiB",
-                "--demuxer-max-back-bytes=8MiB",
+                "--demuxer-max-bytes=4MiB",
+                "--demuxer-max-back-bytes=2MiB",
+                "--demuxer-donate-buffer=no",
                 "--cache-secs=30",
                 "--network-timeout=15",
             ])
@@ -330,6 +332,7 @@ impl Session {
             let remaining = MAX_FRAME - frame.len() as u64;
             let mut reader = (&mut self.input).take(remaining);
             let deadline = playback.deadline.unwrap_or_else(Instant::now);
+            let idle_deadline = playback.idle_since.unwrap_or_else(Instant::now) + IDLE_LIMIT;
             tokio::select! {
                 read = reader.read_until(b'\n', &mut frame) => {
                     if read? == 0 || !frame.ends_with(b"\n") {
@@ -374,6 +377,10 @@ impl Session {
                 }
                 _ = self.child.wait() => bail!("Аудиодвижок mpv завершил работу"),
                 _ = sleep_until(deadline), if playback.deadline.is_some() => bail!("mpv не смог загрузить поток вовремя"),
+                _ = sleep_until(idle_deadline), if playback.idle_since.is_some() => {
+                    self.child.kill().await.context("Не удалось завершить неактивный mpv")?;
+                    return Ok(());
+                }
             }
         }
     }
@@ -431,6 +438,7 @@ struct Playback {
     observed_id: Option<i64>,
     desired_id: Option<i64>,
     deadline: Option<Instant>,
+    idle_since: Option<Instant>,
 }
 
 struct Expected {
@@ -459,6 +467,7 @@ struct Message<'a> {
 impl Playback {
     fn load(&mut self, generation: u64, load: u64, playlist: u64) {
         self.generation = Some(generation);
+        self.idle_since = None;
         self.snapshot = Snapshot {
             generation,
             ..Snapshot::default()
@@ -474,6 +483,7 @@ impl Playback {
 
     fn stop(&mut self) {
         self.generation = None;
+        self.idle_since.get_or_insert_with(Instant::now);
         self.snapshot = Snapshot {
             generation: self.snapshot.generation,
             ..Snapshot::default()
@@ -731,6 +741,7 @@ mod tests {
         );
         assert_eq!(playback.snapshot.generation, 2);
         assert!(playback.snapshot.loaded);
+        assert!(playback.idle_since.is_none());
         assert_eq!(emit(&mut playback, &stale_end), None);
         assert_eq!(
             emit(
@@ -740,6 +751,7 @@ mod tests {
             Some(EventKind::Ended)
         );
         assert!(!playback.snapshot.loaded);
+        assert!(playback.idle_since.is_some());
     }
 
     #[tokio::test]
@@ -762,20 +774,8 @@ mod tests {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
-        let audio_path = dir.path().join("tone.wav");
-        let bytes = 48_000u32;
-        let mut wav = b"RIFF".to_vec();
-        wav.extend_from_slice(&(bytes + 36).to_le_bytes());
-        wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
-        wav.extend_from_slice(&8_000u32.to_le_bytes());
-        wav.extend_from_slice(&16_000u32.to_le_bytes());
-        wav.extend_from_slice(b"\x02\0\x10\0data");
-        wav.extend_from_slice(&bytes.to_le_bytes());
-        wav.resize(wav.len() + bytes as usize, 0);
-        std::fs::write(&audio_path, wav).unwrap();
-
         let mut mpv = Mpv::spawn(&Handle::current(), Some(binary.into()), || {});
-        let path = audio_path.to_string_lossy().into_owned();
+        let path = test_audio(dir.path());
         mpv.load(1, path.clone(), 0.0);
         let loaded = wait_state(&mut mpv, |state| {
             state.generation == 1 && state.loaded && state.duration > 0.0
@@ -798,6 +798,63 @@ mod tests {
             .unwrap();
         assert_eq!(event.generation, 2);
         assert_eq!(event.kind, EventKind::Ended);
+    }
+
+    #[tokio::test]
+    async fn retires_idle_process_and_restarts_playback() {
+        let Some(binary) = std::env::var_os("SC_PLAYER_MPV_TEST_BINARY").map(PathBuf::from) else {
+            eprintln!("Set SC_PLAYER_MPV_TEST_BINARY to exercise real mpv IPC");
+            return;
+        };
+        let mut session = Session::start(Some(&binary), 0.0).await.unwrap();
+        let mut playback = Playback {
+            idle_since: Some(Instant::now() - IDLE_LIMIT),
+            ..Playback::default()
+        };
+        let (_command, mut commands) = mpsc::unbounded_channel();
+        let (_volume, mut volumes) = watch::channel(0.0);
+        let (events, mut received) = mpsc::unbounded_channel();
+        let publisher = Publisher {
+            events,
+            state: Arc::new(Mutex::new(Snapshot::default())),
+            wake: || {},
+        };
+
+        timeout(
+            Duration::from_secs(3),
+            session.run(
+                Action::Stop,
+                &mut playback,
+                &mut commands,
+                &mut volumes,
+                &publisher,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(session.child.try_wait().unwrap().is_some());
+        assert!(received.try_recv().is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut mpv = Mpv::spawn(&Handle::current(), Some(binary), || {});
+        mpv.load(1, test_audio(dir.path()), 0.0);
+        wait_state(&mut mpv, |state| state.loaded).await;
+    }
+
+    fn test_audio(directory: &Path) -> String {
+        let audio_path = directory.join("tone.wav");
+        let bytes = 48_000u32;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&(bytes + 36).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        wav.extend_from_slice(&8_000u32.to_le_bytes());
+        wav.extend_from_slice(&16_000u32.to_le_bytes());
+        wav.extend_from_slice(b"\x02\0\x10\0data");
+        wav.extend_from_slice(&bytes.to_le_bytes());
+        wav.resize(wav.len() + bytes as usize, 0);
+        std::fs::write(&audio_path, wav).unwrap();
+        audio_path.to_string_lossy().into_owned()
     }
 
     async fn wait_state(mpv: &mut Mpv, predicate: impl Fn(Snapshot) -> bool) -> Snapshot {

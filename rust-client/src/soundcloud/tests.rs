@@ -223,6 +223,13 @@ async fn live_soundcloud_anonymous() -> Result<()> {
         .context("no public full-length track in SoundCloud search response")?;
     client.stream(track).await?;
     client.related(&track.key(), None).await?;
+    let artwork = first
+        .collection
+        .iter()
+        .find(|track| !track.cover_url().is_empty())
+        .context("no public cover art in SoundCloud search response")?;
+    let bytes = client.artwork(artwork.cover_url()).await?;
+    assert!(image::guess_format(&bytes).is_ok());
     assert!(!client.mixes().await?.is_empty());
     Ok(())
 }

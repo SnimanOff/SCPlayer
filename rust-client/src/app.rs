@@ -9,7 +9,11 @@ use std::{
 
 use anyhow::Result;
 use eframe::egui::{self, RichText};
-use tokio::{runtime::Handle, sync::watch, task::JoinHandle};
+use tokio::{
+    runtime::Handle,
+    sync::{Semaphore, watch},
+    task::JoinHandle,
+};
 
 use crate::{
     catalog::{self, Request, Results, Rows, Section},
@@ -18,6 +22,10 @@ use crate::{
     settings::{self, Config, Preferences},
     soundcloud::{AccountExpired, Client, Track},
 };
+
+const COVER_CACHE_CAPACITY: usize = 6;
+const COVER_PIXELS: u32 = 160;
+static COVER_DECODER: Semaphore = Semaphore::const_new(1);
 
 enum Reply {
     Catalog(u64, bool, Result<Results>),
@@ -302,10 +310,19 @@ impl App {
         let key = url.clone();
         let job = self.jobs.launch(async move {
             let image = match client.artwork(&url).await {
-                Ok(bytes) => tokio::task::spawn_blocking(move || decode_cover(bytes))
+                Ok(bytes) => {
+                    let permit = COVER_DECODER
+                        .acquire()
+                        .await
+                        .expect("cover decoder is always open");
+                    tokio::task::spawn_blocking(move || {
+                        let _permit = permit;
+                        decode_cover(bytes)
+                    })
                     .await
                     .ok()
-                    .flatten(),
+                    .flatten()
+                }
                 Err(_) => None,
             };
             Reply::Cover(url, image)
@@ -377,7 +394,7 @@ impl App {
                             egui::TextureOptions::LINEAR,
                         );
                         self.covers.push_front((key, texture));
-                        self.covers.truncate(12);
+                        self.covers.truncate(COVER_CACHE_CAPACITY);
                     }
                 }
                 Reply::Account(result) => {
@@ -809,7 +826,11 @@ fn decode_cover(bytes: Vec<u8>) -> Option<egui::ColorImage> {
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(72 * 1024 * 1024);
     reader.limits(limits);
-    let artwork = reader.decode().ok()?.thumbnail(192, 192).into_rgba8();
+    let artwork = reader
+        .decode()
+        .ok()?
+        .thumbnail(COVER_PIXELS, COVER_PIXELS)
+        .into_rgba8();
     Some(egui::ColorImage::from_rgba_unmultiplied(
         [artwork.width() as usize, artwork.height() as usize],
         artwork.as_raw(),
