@@ -1,5 +1,7 @@
 # SC Player
 
+Rust-клиент для Windows и Linux находится в [`rust-client`](rust-client/README.md).
+
 Компактный модульный SoundCloud-плеер на Go/Fyne для Windows и Linux.
 Требования из `instructions.test`: вертикальное окно, поиск, плейлисты,
 лента и похожие треки SoundCloud, обложка, очередь, пауза, перемотка,

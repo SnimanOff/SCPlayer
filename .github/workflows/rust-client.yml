@@ -1,0 +1,48 @@
+name: Rust client
+
+on:
+  push:
+    paths:
+      - 'rust-client/**'
+      - '.github/workflows/rust-client.yml'
+      - 'internal/icon/sc-player.png'
+  pull_request:
+    paths:
+      - 'rust-client/**'
+      - '.github/workflows/rust-client.yml'
+      - 'internal/icon/sc-player.png'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: rust-client
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - name: Install Linux runtime dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libxkbcommon-dev libwayland-dev mpv
+          echo 'SC_PLAYER_MPV_TEST_BINARY=/usr/bin/mpv' >> "$GITHUB_ENV"
+      - run: cargo +stable fmt --check
+      - run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - run: cargo +stable test --locked
+      - run: cargo +stable build --locked --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sc-player-rust-${{ runner.os }}
+          path: |
+            rust-client/target/release/sc-player-rust
+            rust-client/target/release/sc-player-rust.exe
+          if-no-files-found: error
