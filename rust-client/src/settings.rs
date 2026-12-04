@@ -205,7 +205,7 @@ mod tests {
         assert!(login_result(Some(2), sample.as_bytes()).is_err());
         assert!(login_result(Some(0), b"").is_err());
         assert!(login_result(Some(0), b"synthetic-token-123\nmore").is_err());
-        assert!(login_result(Some(0), &vec![b'x'; 513]).is_err());
+        assert!(login_result(Some(0), &[b'x'; 513]).is_err());
         assert_eq!(
             login_result(Some(0), format!("{sample}\r\n").as_bytes())
                 .unwrap()
